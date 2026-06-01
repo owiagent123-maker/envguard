@@ -1,94 +1,103 @@
-"""Validate .env files against .env.example."""
-import os, re
+"""Core validation logic for .env files."""
+import re
 from pathlib import Path
-from typing import Optional
+from dataclasses import dataclass, field
 
 SECRET_PATTERNS = [
-    (r'(?:api[_-]?key|secret|token|password|passwd|pwd)\s*=', 'Potential secret value'),
+    (r'(?:api[_-]?key|secret|token|password|passwd|auth)[\s]*[=:]\s*\S+', 'Possible secret value'),
     (r'sk-[a-zA-Z0-9]{20,}', 'OpenAI-style API key'),
     (r'ghp_[a-zA-Z0-9]{36}', 'GitHub PAT'),
-    (r'xoxb-[0-9]{10,}', 'Slack bot token'),
-    (r'AKIA[0-9A-Z]{16}', 'AWS access key'),
-    (r'(?:eyJ[a-zA-Z0-9_-]+\.){2}', 'JWT token'),
+    (r'AKIA[0-9A-Z]{16}', 'AWS Access Key'),
+    (r'(?:xox[bpas]-[a-zA-Z0-9-]+)', 'Slack token'),
 ]
 
 TYPE_PATTERNS = {
-    'number': r'^\d+(\.\d+)?$',
+    'number': r'^-?\d+(\.\d+)?$',
     'boolean': r'^(true|false|yes|no|0|1)$',
-    'url': r'^https?://',
-    'email': r'^[^@]+@[^@]+\.[^@]+$',
+    'url': r'^https?://\S+$',
+    'email': r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+    'quoted': r'^["\'].*["\']$',
 }
 
-def parse_env(content: str) -> dict[str, dict]:
+@dataclass
+class EnvVar:
+    name: str
+    value: str
+    line: int
+    required: bool = True
+    expected_type: str = 'string'
+    default: str = ''
+
+@dataclass
+class ValidationResult:
+    missing: list = field(default_factory=list)
+    extra: list = field(default_factory=list)
+    secrets: list = field(default_factory=list)
+    type_mismatches: list = field(default_factory=list)
+    empty: list = field(default_factory=list)
+
+def parse_env(path: Path) -> dict[str, EnvVar]:
+    """Parse a .env file into a dict of EnvVar."""
     result = {}
-    for line in content.splitlines():
+    if not path.exists():
+        return result
+    for i, line in enumerate(path.read_text().splitlines(), 1):
         line = line.strip()
         if not line or line.startswith('#'):
             continue
-        if '=' not in line:
-            continue
-        key, _, value = line.partition('=')
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        result[key] = {'value': value, 'empty': len(value) == 0}
+        match = re.match(r'^export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(.*)', line)
+        if match:
+            name = match.group(1)
+            value = match.group(2).strip().strip('"').strip("'")
+            result[name] = EnvVar(name=name, value=value, line=i)
     return result
 
-def load_env_file(path: str) -> Optional[dict]:
-    p = Path(path)
-    if not p.exists():
-        return None
-    return parse_env(p.read_text())
+def parse_env_example(path: Path) -> dict[str, EnvVar]:
+    """Parse .env.example with optional type annotations (# type: number)."""
+    result = {}
+    if not path.exists():
+        return result
+    lines = path.read_text().splitlines()
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            # Check for type annotation in comments
+            type_match = re.search(r'#\s*type:\s*(\w+)', stripped)
+            if type_match and i > 0:
+                for var in reversed(list(result.values())):
+                    if var.expected_type == 'string':
+                        var.expected_type = type_match.group(1)
+                        break
+            continue
+        match = re.match(r'^export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(.*)', stripped)
+        if match:
+            name = match.group(1)
+            value = match.group(2).strip().strip('"').strip("'")
+            required = not (value.startswith('[') and value.endswith(']'))
+            default = value.strip('[]') if not required else ''
+            result[name] = EnvVar(name=name, value=value, line=i, required=required, default=default)
+    return result
 
-class ValidationResult:
-    def __init__(self):
-        self.missing: list[str] = []
-        self.extra: list[str] = []
-        self.empty: list[str] = []
-        self.secrets: list[tuple[str, str]] = []
-        self.warnings: list[str] = []
-
-    @property
-    def ok(self) -> bool:
-        return len(self.missing) == 0 and len(self.secrets) == 0
-
-    @property
-    def score(self) -> int:
-        total = len(self.missing) + len(self.extra) + len(self.empty) + len(self.secrets) + len(self.warnings)
-        return max(0, 100 - total * 5)
-
-def validate(env_path: str = '.env', example_path: str = '.env.example') -> ValidationResult:
+def validate(example_path: Path, env_path: Path) -> ValidationResult:
+    """Compare .env against .env.example."""
+    example = parse_env_example(example_path)
+    env = parse_env(env_path)
     result = ValidationResult()
-    example = load_env_file(example_path)
-    env = load_env_file(env_path)
 
-    if example is None:
-        result.warnings.append(f'No {example_path} found')
-        return result
-    if env is None:
-        result.missing = list(example.keys())
-        return result
+    for name, var in example.items():
+        if name not in env:
+            if var.required:
+                result.missing.append(name)
+        elif not env[name].value:
+            result.empty.append(name)
 
-    # Missing keys
-    for key in example:
-        if key not in env:
-            result.missing.append(key)
-
-    # Extra keys
-    for key in env:
-        if key not in example:
-            result.extra.append(key)
-
-    # Empty values
-    for key, info in env.items():
-        if info['empty']:
-            result.empty.append(key)
-
-    # Secret detection
-    for key, info in env.items():
-        val = info['value']
+    for name, var in env.items():
+        if name not in example:
+            result.extra.append(name)
+        # Check for secrets
         for pattern, desc in SECRET_PATTERNS:
-            if re.search(pattern, f'{key}={val}', re.IGNORECASE):
-                result.secrets.append((key, desc))
+            if re.search(pattern, f"{name}={var.value}", re.IGNORECASE):
+                result.secrets.append((name, desc))
                 break
 
     return result

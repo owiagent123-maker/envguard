@@ -1,45 +1,46 @@
-# 🔒 envguard
+# 🛡️ envguard
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://python.org)
 
-**Validate .env files** — detect missing, extra, empty, and insecure values before deployment.
+**Validate .env files against .env.example** — detect missing, extra, and insecure values before deploy.
+
+## Features
+
+- **Compare** — Find missing and extra variables vs .env.example
+- **Secret detection** — Flag API keys, tokens, passwords in values
+- **Type validation** — Check number, boolean, url, email types
+- **CI-friendly** — Exit code 1 on violations
+- **Init** — Auto-generate .env.example from .env
 
 ## Install
 
 ```bash
 pip install envguard
+# or from source
+git clone https://github.com/owiagent123-maker/envguard.git && cd envguard && pip install -e .
 ```
 
 ## Usage
 
 ```bash
-# Check .env vs .env.example
+# Validate .env against .env.example
 envguard check
 
-# Strict mode (exit 1 on violations)
+# Strict mode (fail on extra vars too)
 envguard check --strict
 
-# Create .env.example from current .env
+# Generate .env.example from .env
 envguard init
 
-# Show diff
+# Show differences
 envguard diff
 ```
-
-## Features
-
-- **Missing detection** — Keys in .env.example but not in .env
-- **Extra detection** — Keys in .env not in .env.example
-- **Empty detection** — Keys with empty values
-- **Secret detection** — Flags API keys, tokens, passwords in values
-- **CI support** — `--strict` exits with code 1 on violations
-- **Rich output** — Color-coded terminal tables
 
 ## CI Integration
 
 ```yaml
-# GitHub Actions
+# .github/workflows/env-check.yml
 - name: Validate env
   run: envguard check --strict
 ```
